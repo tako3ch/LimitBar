@@ -15,20 +15,20 @@ struct LimitBarApp: App {
 
     var body: some Scene {
         MenuBarExtra(isInserted: Binding(
-            get: { model.menuBarEnabled },
-            set: { value in model.setMenuBarEnabledFromUI(value) }
+            get: { model.settings.menuBarEnabled },
+            // ユーザー操作は Settings 側の Toggle が唯一の真実（SettingsStore が更新）なので、
+            // isInserted 側の set は使わない（SwiftUI の view 更新中の状態更新を避ける）。
+            set: { _ in }
         )) {
             MenuBarDashboardView(settings: model.settings, usageStore: model.usageStore, showReport: { model.showReportWindow() })
         } label: {
-            Label {
-                Text(model.menuBarTitle)
-            } icon: {
-                if let menuBarIconImage {
-                    Image(nsImage: menuBarIconImage)
-                }
-            }
+            MenuBarLabelWrapper(
+                usageStore: model.usageStore,
+                settings: model.settings,
+                iconImage: menuBarIconImage
+            )
         }
-        .menuBarExtraStyle(.window)
+        .menuBarExtraStyle(.menu)
 
         Settings {
             SettingsView(

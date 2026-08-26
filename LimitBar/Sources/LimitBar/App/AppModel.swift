@@ -10,8 +10,6 @@ final class AppModel: ObservableObject {
     let usageStore: UsageStore
     let historyStore: UsageHistoryStore
     let widgetController: WidgetWindowController
-    @Published private(set) var menuBarTitle: String
-    @Published var menuBarEnabled: Bool
 
     private let updaterController: SPUStandardUpdaterController?
     private var cancellables: Set<AnyCancellable> = []
@@ -45,35 +43,9 @@ final class AppModel: ObservableObject {
                 AnyUsageProvider(ClaudeCodeUsageProvider())
             ]
         )
-        self.menuBarTitle = AppModel.makeMenuBarTitle(
-            snapshots: [],
-            settings: settings
-        )
-        self.menuBarEnabled = settings.menuBarEnabled
-        bindMenuBarTitle()
         bindWidgetUpdates()
         bindHistoryRecording()
-        bindMenuBarEnabled()
-    }
-
-    private func bindMenuBarTitle() {
-        Publishers.CombineLatest3(
-            usageStore.$snapshots,
-            settings.$codexConnected,
-            settings.$claudeConnected
-        )
-        .map { [weak settings] snapshots, _, _ in
-            guard let settings else { return "" }
-            return AppModel.makeMenuBarTitle(snapshots: snapshots, settings: settings)
-        }
-        .removeDuplicates()
-        .receive(on: RunLoop.main)
-        .sink { [weak self] title in
-            Task { @MainActor [weak self] in
-                self?.menuBarTitle = title
-            }
-        }
-        .store(in: &cancellables)
+        // menuBarEnabled は SettingsStore のみを参照する（LimitBarApp で isInserted を制御）
     }
 
     private func bindWidgetUpdates() {
@@ -117,12 +89,12 @@ final class AppModel: ObservableObject {
             }
             .removeDuplicates()
 
+        // Task でラップして SwiftUI の view update トランザクション完了後に実行する。
+        // DispatchQueue.main.async と同ランループサイクル内でも安全に呼び出せるようにするため。
         widgetStatePublisher
-            .receive(on: RunLoop.main)
+            .receive(on: DispatchQueue.main)
             .sink(receiveValue: { [weak self] (_: WidgetUpdateState) in
                 guard let self else { return }
-                // Task でラップして現在の SwiftUI 更新サイクル完了後に実行し
-                // "Publishing changes from within view updates" 警告を回避する
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     self.widgetController.update(using: self.usageStore, settings: self.settings)
@@ -134,33 +106,14 @@ final class AppModel: ObservableObject {
     private func bindHistoryRecording() {
         usageStore.$snapshots
             .filter { !$0.isEmpty }
-            .receive(on: RunLoop.main)
+            .receive(on: DispatchQueue.main)
             .sink { [weak self] snapshots in
                 self?.historyStore.record(snapshots: snapshots)
             }
             .store(in: &cancellables)
     }
 
-    private func bindMenuBarEnabled() {
-        settings.$menuBarEnabled
-            .removeDuplicates()
-            .receive(on: RunLoop.main)
-            .sink { [weak self] value in
-                guard let self, self.menuBarEnabled != value else { return }
-                self.menuBarEnabled = value
-            }
-            .store(in: &cancellables)
-
-        $menuBarEnabled
-            .dropFirst()
-            .removeDuplicates()
-            .receive(on: RunLoop.main)
-            .sink { [weak self] value in
-                guard let self, self.settings.menuBarEnabled != value else { return }
-                self.settings.menuBarEnabled = value
-            }
-            .store(in: &cancellables)
-    }
+    // menu bar 挿入状態の sync は行わない（SettingsStore が単一の真実ソース）
 
     func start() {
         guard !hasStarted else { return }
@@ -178,11 +131,6 @@ final class AppModel: ObservableObject {
         if let updater = updaterController?.updater {
             try? updater.start()
         }
-    }
-
-    func setMenuBarEnabledFromUI(_ value: Bool) {
-        guard menuBarEnabled != value else { return }
-        menuBarEnabled = value
     }
 
     private func showTranslocationAlert() {
@@ -257,12 +205,4 @@ final class AppModel: ObservableObject {
         return window
     }
 
-    private static func makeMenuBarTitle(snapshots: [UsageSnapshot], settings: SettingsStore) -> String {
-        let values = Dictionary(uniqueKeysWithValues: snapshots.map { ($0.service, Int($0.clampedPercent)) })
-        let labels = settings.connectedServices.compactMap { service -> String? in
-            guard let value = values[service] else { return nil }
-            return "\(service.shortLabel) \(value)%"
-        }
-        return labels.isEmpty ? AppStrings(language: settings.appLanguage).setup : labels.joined(separator: " / ")
-    }
 }

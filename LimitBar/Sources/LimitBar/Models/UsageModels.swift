@@ -155,3 +155,10 @@ enum DisplayMode: String, CaseIterable, Codable, Identifiable {
         rawValue.capitalized
     }
 }
+
+enum MenuBarLabelStyle: String, CaseIterable, Codable, Identifiable {
+    case percentage
+    case braille
+
+    var id: String { rawValue }
+}

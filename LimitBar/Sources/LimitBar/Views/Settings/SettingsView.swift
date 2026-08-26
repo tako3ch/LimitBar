@@ -80,23 +80,35 @@ struct SettingsView: View {
 
             // MARK: 表示モード
             Section {
-                Picker(strings.displayMode, selection: $settings.displayMode) {
-                    ForEach(DisplayMode.allCases) { mode in
-                        Text(strings.displayModeLabel(mode)).tag(mode)
+                Toggle(strings.floatingWidget, isOn: $settings.widgetEnabled)
+                Toggle(strings.menuBarItem, isOn: $settings.menuBarEnabled)
+                if settings.menuBarEnabled {
+                    Picker(strings.menuBarLabelStyle, selection: $settings.menuBarLabelStyle) {
+                        ForEach(MenuBarLabelStyle.allCases) { style in
+                            Text(strings.menuBarLabelStyleLabel(style)).tag(style)
+                        }
                     }
+                    .pickerStyle(.segmented)
+                    Toggle(strings.showWeeklyInMenuBar, isOn: $settings.showWeeklyInMenuBar)
                 }
-                .pickerStyle(.segmented)
-
-                Text(settings.displayMode == .minimal ? strings.minimalDescription : strings.normalDescription)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
             } header: {
                 Label(strings.displayModeSection, systemImage: "rectangle.on.rectangle")
             }
 
             // MARK: ウィジェット
             Section {
-                Toggle(strings.floatingWidget, isOn: $settings.widgetEnabled)
+                Picker(strings.displayMode, selection: $settings.displayMode) {
+                    ForEach(DisplayMode.allCases) { mode in
+                        Text(strings.displayModeLabel(mode)).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .disabled(!settings.widgetEnabled)
+
+                Text(settings.displayMode == .minimal ? strings.minimalDescription : strings.normalDescription)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .disabled(!settings.widgetEnabled)
 
                 Picker(strings.widgetSize, selection: $settings.widgetSize) {
                     Text("S").tag(WidgetSize.small)
@@ -199,8 +211,6 @@ struct SettingsView: View {
 
             // MARK: システム
             Section {
-                Toggle(strings.menuBarItem, isOn: $settings.menuBarEnabled)
-
                 Toggle(strings.launchAtLogin, isOn: launchAtLoginBinding)
                 .disabled(!AppEnvironment.supportsLaunchAtLogin)
 
@@ -234,7 +244,7 @@ struct SettingsView: View {
         .formStyle(.grouped)
         .padding(20)
         .frame(width: 540)
-        .background(WindowLevelReader(level: .floating))
+        .background(WindowLevelReader(level: .normal))
         .alert(strings.connectionErrorTitle, isPresented: connectionErrorBinding) {
             Button(strings.ok, role: .cancel) {}
         } message: {
@@ -425,6 +435,15 @@ struct SettingsStrings {
 
     // システム
     var menuBarItem: String { isJapanese ? "メニューバーに表示" : "Show in menu bar" }
+    var menuBarLabelStyle: String { isJapanese ? "表示スタイル" : "Label style" }
+    var showWeeklyInMenuBar: String { isJapanese ? "Weekly Limits を表示 (7d)" : "Show Weekly Limits (7d)" }
+
+    func menuBarLabelStyleLabel(_ style: MenuBarLabelStyle) -> String {
+        switch style {
+        case .percentage: isJapanese ? "数値 (75%)" : "Percentage (75%)"
+        case .braille: isJapanese ? "ドット (⣤⣦⣶⣿)" : "Dots (⣤⣦⣶⣿)"
+        }
+    }
     var launchAtLogin: String { isJapanese ? "ログイン時に自動起動" : "Launch at login" }
     var launchAtLoginAppOnly: String {
         isJapanese

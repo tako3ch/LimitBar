@@ -1,5 +1,6 @@
 import Foundation
 import OSLog
+import Security
 import SQLite3
 
 struct LocalAccountSession {
@@ -59,11 +60,55 @@ struct LocalAccountSessionDetector: Sendable {
         }
     }
 
+    /// macOS Keychain から Claude Code CLI の OAuth アクセストークンを取得する。
+    /// statusline-command.sh と同じ方法: "Claude Code-credentials" サービス名で検索。
+    static func claudeOAuthToken() -> String? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "Claude Code-credentials",
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let data = result as? Data,
+              let raw = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+        // {"claudeAiOauth": {"accessToken": "sk-ant-..."}} 形式を想定
+        if let jsonData = raw.data(using: .utf8),
+           let root = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any] {
+            // ネスト形式: {claudeAiOauth: {accessToken: "..."}}
+            if let nested = root["claudeAiOauth"] as? [String: Any] {
+                if let t = nested["accessToken"] as? String, !t.isEmpty { return t }
+                if let t = nested["access_token"] as? String, !t.isEmpty { return t }
+            }
+            // フラット形式: {accessToken: "..."}
+            if let t = root["accessToken"] as? String, !t.isEmpty { return t }
+            if let t = root["access_token"] as? String, !t.isEmpty { return t }
+        }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
     private func detectClaudeSession() throws -> LocalAccountSession {
+        // 1. アプリ内保存セッション
         if let storedSession = try? ClaudeWebSessionStore.shared.loadSession()?.localSession {
             return storedSession
         }
 
+        // 2. Claude Code CLI の OAuth トークン（Keychain）
+        if let token = Self.claudeOAuthToken() {
+            return LocalAccountSession(
+                service: .claudeCode,
+                label: "Claude Code CLI",
+                bearerToken: token,
+                cookies: [],
+                organizationID: nil
+            )
+        }
+
+        // 3. ブラウザ Cookie
         do {
             return try BrowserClaudeSessionDetector.shared.detectSession()
         } catch UsageProviderError.missingLocalSession(.claudeCode) {

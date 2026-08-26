@@ -1,62 +1,121 @@
 import Foundation
+import Security
 
 struct ClaudeCodeUsageProvider: UsageProvider {
     let service: ServiceKind = .claudeCode
 
     func fetchUsage() async throws -> UsageSnapshot {
-        let session = try LocalAccountSessionDetector.shared.detectSession(for: service)
-        guard let organizationID = session.organizationID else {
+        guard let token = LocalAccountSessionDetector.claudeOAuthToken() else {
+            // Keychain にトークンがない = Claude Code CLI 未インストール
             throw UsageProviderError.missingLocalSession(service)
         }
 
-        let request = try session.makeRequest(
-            url: URL(string: "https://claude.ai/api/organizations/\(organizationID)/usage")!,
-            userAgent: ClaudeWebLoginService.userAgent
-        )
-        let (data, response) = try await URLSession.limitBar.data(for: request)
-        try validateClaudeResponse(data: data, response: response)
+        // 1. OAuth API 経由で取得を試みる
+        if let snapshot = try? await fetchFromAPI(token: token) {
+            return snapshot
+        }
 
-        let payload = try JSONDecoder().decode(ClaudeUsagePayload.self, from: data)
-        let percent = payload.fiveHour?.utilization ?? payload.sevenDay?.utilization ?? 0.0
+        // 2. statusline.py が書いたキャッシュファイルを読む（Claude Code 利用中に更新される）
+        if let snapshot = loadFromCache() {
+            return snapshot
+        }
+
+        // API 失敗かつキャッシュなし → 0% を返す（接続は維持、次のリフレッシュで再試行）
+        return UsageSnapshot(
+            service: service,
+            usedPercent: 0,
+            status: .normal,
+            lastUpdated: .now,
+            details: nil,
+            weeklyPercent: nil,
+            resetAt: nil,
+            weeklyResetAt: nil
+        )
+    }
+
+    // MARK: - API
+
+    private func fetchFromAPI(token: String) async throws -> UsageSnapshot {
+        var request = URLRequest(url: URL(string: "https://api.anthropic.com/api/oauth/usage")!)
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+
+        let (data, response) = try await URLSession.limitBar.data(for: request)
+
+        guard let http = response as? HTTPURLResponse else {
+            throw UsageProviderError.invalidResponse(service)
+        }
+        guard http.statusCode == 200 else {
+            throw UsageProviderError.invalidResponse(service)
+        }
+
+        let payload = try JSONDecoder().decode(ClaudeOAuthUsage.self, from: data)
+        let fiveHourPct = (payload.fiveHour?.utilization ?? 0.0) * 100.0
+        let sevenDayPct = payload.sevenDay?.utilization.map { $0 * 100.0 }
 
         return UsageSnapshot(
             service: service,
-            usedPercent: percent,
-            status: UsageSnapshot.status(for: percent),
+            usedPercent: fiveHourPct,
+            status: UsageSnapshot.status(for: fiveHourPct),
             lastUpdated: .now,
-            details: Self.details(from: payload),
-            weeklyPercent: payload.sevenDay?.utilization,
+            details: apiDetails(from: payload),
+            weeklyPercent: sevenDayPct,
             resetAt: payload.fiveHour?.resetDate,
             weeklyResetAt: payload.sevenDay?.resetDate
         )
     }
 
-    private func validateClaudeResponse(data: Data, response: URLResponse) throws {
-        try UsageProviderError.validate(response: response, service: service)
-
-        if let text = String(data: data, encoding: .utf8),
-           text.localizedCaseInsensitiveContains("Just a moment") {
-            throw UsageProviderError.challengeRequired(service)
+    private func apiDetails(from payload: ClaudeOAuthUsage) -> String? {
+        var pieces: [String] = []
+        if let resetDate = payload.fiveHour?.resetDate {
+            let remaining = max(0, Int(resetDate.timeIntervalSinceNow))
+            if remaining > 0 {
+                pieces.append("resets in \(UsageSnapshot.resetDescription(after: remaining))")
+            }
         }
+        if let weeklyUtil = payload.sevenDay?.utilization {
+            pieces.append("weekly \(Int(weeklyUtil * 100))%")
+        }
+        return pieces.isEmpty ? nil : pieces.joined(separator: " • ")
     }
 
-    private static func details(from payload: ClaudeUsagePayload) -> String? {
-        let pieces = [
-            payload.fiveHour.map {
-                "resets in \(UsageSnapshot.resetDescription(after: $0.resetAfterSeconds))"
-            },
-            payload.sevenDay.flatMap { window in
-                window.utilization.map { "weekly \(Int($0))%" }
-            }
-        ].compactMap { $0 }
+    // MARK: - Cache (statusline.py が書く ~/.claude/limitbar-cache.json)
 
-        return pieces.isEmpty ? nil : pieces.joined(separator: " • ")
+    private func loadFromCache() -> UsageSnapshot? {
+        let url = FileManager.default.homeDirectoryForCurrentUser
+            .appending(path: ".claude")
+            .appending(path: "limitbar-cache.json")
+
+        guard
+            let data = try? Data(contentsOf: url),
+            let cache = try? JSONDecoder().decode(StatuslineCache.self, from: data)
+        else { return nil }
+
+        // キャッシュが古すぎる場合（2時間以上）は無視
+        let age = Date().timeIntervalSince1970 - cache.timestamp
+        guard age < 7200 else { return nil }
+
+        let fiveHourPct = cache.fiveHourPct ?? 0.0
+        let sevenDayPct = cache.sevenDayPct
+
+        return UsageSnapshot(
+            service: service,
+            usedPercent: fiveHourPct,
+            status: UsageSnapshot.status(for: fiveHourPct),
+            lastUpdated: Date(timeIntervalSince1970: cache.timestamp),
+            details: nil,
+            weeklyPercent: sevenDayPct,
+            resetAt: nil,
+            weeklyResetAt: nil
+        )
     }
 }
 
-private struct ClaudeUsagePayload: Decodable {
-    let fiveHour: ClaudeUsageWindow?
-    let sevenDay: ClaudeUsageWindow?
+// MARK: - Models
+
+private struct ClaudeOAuthUsage: Decodable {
+    let fiveHour: ClaudeOAuthWindow?
+    let sevenDay: ClaudeOAuthWindow?
 
     enum CodingKeys: String, CodingKey {
         case fiveHour = "five_hour"
@@ -64,26 +123,35 @@ private struct ClaudeUsagePayload: Decodable {
     }
 }
 
-private struct ClaudeUsageWindow: Decodable {
+private struct ClaudeOAuthWindow: Decodable {
     let utilization: Double?
+    let resetAt: String?
     let resetsAt: String?
 
     enum CodingKeys: String, CodingKey {
         case utilization
+        case resetAt = "reset_at"
         case resetsAt = "resets_at"
     }
 
-    var resetAfterSeconds: Int {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        guard let resetsAt, let date = formatter.date(from: resetsAt) else { return 0 }
-        return max(0, Int(date.timeIntervalSinceNow))
-    }
-
     var resetDate: Date? {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        guard let resetsAt else { return nil }
-        return formatter.date(from: resetsAt)
+        guard let str = resetAt ?? resetsAt else { return nil }
+        let fmt = ISO8601DateFormatter()
+        fmt.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = fmt.date(from: str) { return d }
+        fmt.formatOptions = [.withInternetDateTime]
+        return fmt.date(from: str)
+    }
+}
+
+private struct StatuslineCache: Decodable {
+    let timestamp: Double
+    let fiveHourPct: Double?
+    let sevenDayPct: Double?
+
+    enum CodingKeys: String, CodingKey {
+        case timestamp
+        case fiveHourPct = "five_hour_pct"
+        case sevenDayPct = "seven_day_pct"
     }
 }

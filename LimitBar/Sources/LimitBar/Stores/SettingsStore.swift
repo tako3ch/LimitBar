@@ -41,6 +41,12 @@ final class SettingsStore: ObservableObject {
     @Published var showCodexWeeklyLimitInWidget: Bool {
         didSet { save(.showCodexWeeklyLimitInWidget, value: showCodexWeeklyLimitInWidget) }
     }
+    @Published var menuBarLabelStyle: MenuBarLabelStyle {
+        didSet { save(.menuBarLabelStyle, value: menuBarLabelStyle.rawValue) }
+    }
+    @Published var showWeeklyInMenuBar: Bool {
+        didSet { save(.showWeeklyInMenuBar, value: showWeeklyInMenuBar) }
+    }
 
     private let defaults: UserDefaults
 
@@ -63,6 +69,8 @@ final class SettingsStore: ObservableObject {
         case widgetServiceOrder
         case showClaudeWeeklyLimitInWidget
         case showCodexWeeklyLimitInWidget
+        case menuBarLabelStyle
+        case showWeeklyInMenuBar
     }
 
     init(defaults: UserDefaults = .standard) {
@@ -95,6 +103,9 @@ final class SettingsStore: ObservableObject {
         widgetServiceOrder = (defaults.array(forKey: Key.widgetServiceOrder.rawValue) as? [String]) ?? [ServiceKind.codex.rawValue, ServiceKind.claudeCode.rawValue]
         showClaudeWeeklyLimitInWidget = defaults.object(forKey: Key.showClaudeWeeklyLimitInWidget.rawValue) as? Bool ?? false
         showCodexWeeklyLimitInWidget = defaults.object(forKey: Key.showCodexWeeklyLimitInWidget.rawValue) as? Bool ?? false
+        let storedMenuBarLabelStyle = defaults.string(forKey: Key.menuBarLabelStyle.rawValue) ?? MenuBarLabelStyle.percentage.rawValue
+        menuBarLabelStyle = MenuBarLabelStyle(rawValue: storedMenuBarLabelStyle) ?? .percentage
+        showWeeklyInMenuBar = defaults.object(forKey: Key.showWeeklyInMenuBar.rawValue) as? Bool ?? false
 
         if !AppEnvironment.supportsLaunchAtLogin && storedLaunchAtLogin {
             defaults.set(false, forKey: Key.launchAtLogin.rawValue)

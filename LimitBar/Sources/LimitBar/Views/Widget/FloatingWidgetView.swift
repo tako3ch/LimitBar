@@ -5,6 +5,7 @@ struct FloatingWidgetView: View {
     @ObservedObject var usageStore: UsageStore
     @ObservedObject var settings: SettingsStore
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.openSettings) private var openSettingsAction
 
     private struct WidgetUsageRow: Identifiable {
         let id: String
@@ -90,7 +91,10 @@ struct FloatingWidgetView: View {
             widgetBackground
         )
         .contentShape(RoundedRectangle(cornerRadius: layout.cornerRadius, style: .continuous))
-        .onTapGesture(count: 2, perform: openSettings)
+        .onTapGesture(count: 2) {
+            NSApp.activate(ignoringOtherApps: true)
+            openSettingsAction()
+        }
     }
 
     private var widgetRows: [WidgetUsageRow] {
@@ -240,10 +244,7 @@ struct FloatingWidgetView: View {
         .shadow(color: .black.opacity(0.22 * settings.widgetOpacity), radius: 24, y: 8)
     }
 
-    private func openSettings() {
-        NSApp.activate(ignoringOtherApps: true)
-        NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
-    }
+
 }
 
 #Preview("Floating Widget") {
